@@ -6,6 +6,7 @@ const crypto = require('node:crypto');
 const { tdcSignature } = require('../lib/tdc-verify');
 const { createApp } = require('../lib/app');
 const { createData } = require('../lib/data');
+const { createClient } = require('../vendor/opendental-core/odclient');
 
 const SECRET = crypto.randomBytes(32).toString('hex');
 const TODAY = '2026-11-16';
@@ -127,17 +128,20 @@ function startFakeGateway({ opendental = 'demo', stage = 'design', fake = true }
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
 }
 
-async function startModule({ gateway, gatewayUrl, demoOnly = true, today = TODAY } = {}) {
+async function startModule({ gateway, gatewayUrl, demoOnly = true, today = TODAY, wrapClient = null } = {}) {
   const logs = [];
   const url = gatewayUrl || `http://127.0.0.1:${gateway.address().port}`;
-  const data = createData({ gatewayUrl: url, gatewayKey: KEY, demoOnly });
+  const client = wrapClient ? wrapClient(createClient({ gatewayUrl: url, gatewayKey: KEY, timeoutMs: 20000 })) : undefined;
+  const data = createData({ gatewayUrl: url, gatewayKey: KEY, demoOnly, client });
   const app = createApp({ secret: SECRET, data, log: (o) => logs.push(JSON.stringify(o)), today: () => today });
   await new Promise((r) => app.listen(0, '127.0.0.1', r));
   return { app, data, logs, port: app.address().port };
 }
 
-function call(port, method, pathAndQuery, { user = 'jtester', name = 'Jo Tester', roles = 'front', base = '/m/daysheet', sign = true, time = Date.now(), headers: extra = {} } = {}) {
+function call(port, method, pathAndQuery, { user = 'jtester', name = 'Jo Tester', roles = 'front', base = '/m/daysheet', sign = true, time = Date.now(), headers: extra = {}, form = null } = {}) {
   const headers = { ...extra };
+  const body = form ? new URLSearchParams(form).toString() : null;
+  if (body) { headers['content-type'] = 'application/x-www-form-urlencoded'; headers['content-length'] = Buffer.byteLength(body); }
   if (sign) {
     headers['x-tdc-user'] = user; headers['x-tdc-name'] = name; headers['x-tdc-roles'] = roles; headers['x-tdc-base'] = base;
     headers['x-tdc-time'] = String(time);
@@ -151,7 +155,7 @@ function call(port, method, pathAndQuery, { user = 'jtester', name = 'Jo Tester'
       res.on('end', () => { let json = null; try { json = JSON.parse(text); } catch { /* html */ } resolve({ status: res.statusCode, headers: res.headers, text, json }); });
     });
     req.on('error', reject);
-    req.end();
+    req.end(body || undefined);
   });
 }
 

@@ -230,3 +230,20 @@ document.querySelectorAll('[data-show]').forEach(function (b) {
     if (list) list.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
 });
+
+// Plan BWX / FMX (#285): confirm in place, then post with confirm=yes. Without JavaScript the
+// server shows its own confirm step.
+document.querySelectorAll('form[data-confirm]').forEach(function (f) {
+  f.addEventListener('submit', function (e) {
+    var code = f.querySelector('[name="code"]');
+    var msg = f.getAttribute('data-confirm') + (code && code.tagName === 'SELECT' ? ' (' + code.options[code.selectedIndex].text + ')' : '');
+    if (!window.confirm(msg)) { e.preventDefault(); return; }
+    if (!f.querySelector('input[name="confirm"]')) {
+      var c = document.createElement('input');
+      c.type = 'hidden'; c.name = 'confirm'; c.value = 'yes';
+      f.appendChild(c);
+    }
+    var b = f.querySelector('button[type="submit"]');
+    if (b) { b.disabled = true; b.textContent = 'Planning…'; }
+  });
+});
