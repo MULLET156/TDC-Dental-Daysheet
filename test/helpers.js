@@ -107,7 +107,8 @@ function startFakeGateway({ opendental = 'demo', stage = 'design', fake = true }
   const server = http.createServer((req, res) => {
     let body = '';
     req.on('data', (c) => { body += c; });
-    req.on('end', () => {
+    req.on('end', async () => {
+      if (server.delayMs) await new Promise((r) => setTimeout(r, server.delayMs));
       const url = new URL(req.url, 'http://gw');
       const send = (status, obj) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
       if (url.pathname === '/health') return send(200, { ok: true, version: '0.24.0', ...(server.opendental ? { opendental: server.opendental } : {}), stage: server.stage, fake: server.fake });
@@ -128,12 +129,12 @@ function startFakeGateway({ opendental = 'demo', stage = 'design', fake = true }
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
 }
 
-async function startModule({ gateway, gatewayUrl, demoOnly = true, today = TODAY, wrapClient = null } = {}) {
+async function startModule({ gateway, gatewayUrl, demoOnly = true, today = TODAY, wrapClient = null, tileMs } = {}) {
   const logs = [];
   const url = gatewayUrl || `http://127.0.0.1:${gateway.address().port}`;
   const client = wrapClient ? wrapClient(createClient({ gatewayUrl: url, gatewayKey: KEY, timeoutMs: 20000 })) : undefined;
   const data = createData({ gatewayUrl: url, gatewayKey: KEY, demoOnly, client });
-  const app = createApp({ secret: SECRET, data, log: (o) => logs.push(JSON.stringify(o)), today: () => today });
+  const app = createApp({ secret: SECRET, data, log: (o) => logs.push(JSON.stringify(o)), today: () => today, ...(tileMs ? { tileMs } : {}) });
   await new Promise((r) => app.listen(0, '127.0.0.1', r));
   return { app, data, logs, port: app.address().port };
 }
