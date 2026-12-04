@@ -5,22 +5,13 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { startFakeGateway, startModule, call, close, TODAY } = require('./helpers');
 
-let gw; let mod; let plain; const done = [];
+let gw; let mod; let plain;
+const done = () => gw.actions || [];
 test.before(async () => {
   gw = await startFakeGateway();
-  mod = await startModule({
-    gateway: gw,
-    wrapClient: (c) => ({
-      ...c,
-      async action(name, body) {
-        done.push({ name, body });
-        if (body.code === 'D9999') throw Object.assign(new Error('not allowed'), { status: 403 });
-        if (body.code === 'D0272') throw Object.assign(new Error('already planned'), { status: 409 });
-        return { ProcNum: 1, AptNum: body.AptNum, procCode: body.code };
-      },
-    }),
-  });
-  plain = await startModule({ gateway: gw }); // core without gateway actions: no buttons
+  mod = await startModule({ gateway: gw }); // core 0.37+: the real client.action, against the fake gateway
+  // An older core without gateway actions: no buttons, nothing can write.
+  plain = await startModule({ gateway: gw, wrapClient: (c) => { const { action, ...rest } = c; return rest; } });
 });
 test.after(async () => { await close(mod.app); await close(plain.app); await close(gw); });
 
@@ -38,21 +29,21 @@ test('Plan buttons show for x-rays to add on a scheduled appointment, on the pan
 });
 
 test('no JavaScript: first post asks to confirm, and changes nothing', async () => {
-  const before = done.length;
+  const before = done().length;
   const r = await call(mod.port, 'POST', '/plan-xray', { form: form() });
   assert.equal(r.status, 200);
   assert.match(r.text, /Plan D0274\?/);
   assert.match(r.text, /B\. Sampleton/);
   assert.match(r.text, /name="confirm" value="yes"/);
-  assert.equal(done.length, before);
+  assert.equal(done().length, before);
 });
 
 test('confirmed: calls plan_xray once and returns to the page with a notice', async () => {
-  const before = done.length;
+  const before = done().length;
   const r = await call(mod.port, 'POST', '/plan-xray', { form: form({ confirm: 'yes' }) });
   assert.equal(r.status, 303);
   assert.equal(r.headers.location, `/m/daysheet/day?date=${TODAY}&planned=D0274`);
-  assert.deepEqual(done.slice(before), [{ name: 'plan_xray', body: { PatNum: 9002, AptNum: 502, code: 'D0274' } }]);
+  assert.deepEqual(done().slice(before), [{ PatNum: 9002, AptNum: 502, code: 'D0274' }]);
   const back = await call(mod.port, 'GET', `/day?date=${TODAY}&planned=D0274`);
   assert.match(back.text, /<strong>Planned D0274\.<\/strong>/);
   assert.ok(mod.logs.some((l) => /"event":"plan_xray","ok":true/.test(l)));
@@ -60,7 +51,7 @@ test('confirmed: calls plan_xray once and returns to the page with a notice', as
 });
 
 test('the gateway says no: forbidden and already planned come back as plain notices', async () => {
-  let r = await call(mod.port, 'POST', '/plan-xray', { form: form({ code: 'D9999', confirm: 'yes' }) });
+  let r = await call(mod.port, 'POST', '/plan-xray', { form: form({ code: 'D0999', confirm: 'yes' }) });
   assert.match(r.headers.location, /plan_error=forbidden$/);
   r = await call(mod.port, 'POST', '/plan-xray', { form: form({ code: 'D0272', confirm: 'yes' }) });
   assert.match(r.headers.location, /plan_error=conflict$/);
@@ -82,4 +73,25 @@ test('bad input and odd back links are refused; other writes stay 405', async ()
 test('unsigned posts are refused', async () => {
   const r = await call(mod.port, 'POST', '/plan-xray', { form: form({ confirm: 'yes' }), sign: false });
   assert.ok(r.status === 401 || r.status === 403, String(r.status));
+});
+
+test('real data: only WRITE_PATNUMS (default the test patient 8133) until Ryan widens it', async () => {
+  const real = await startFakeGateway({ opendental: 'real' });
+  const only = await startModule({ gateway: real, demoOnly: false, env: {} });
+  const all = await startModule({ gateway: real, demoOnly: false, env: { WRITE_PATNUMS: 'all' } });
+  try {
+    await only.data.ready(); await all.data.ready();
+    const d = await call(only.port, 'GET', `/day?date=${TODAY}`);
+    assert.doesNotMatch(d.text, /plan-xray/, 'invented patients are not 8133: no buttons');
+    const r = await call(only.port, 'POST', '/plan-xray', { form: form({ confirm: 'yes' }) });
+    assert.match(r.headers.location, /plan_error=test_only$/);
+    assert.equal((real.actions || []).length, 0, 'nothing reached the gateway');
+    const d2 = await call(all.port, 'GET', `/day?date=${TODAY}`);
+    assert.match(d2.text, /plan-xray/, '"all": buttons for everyone');
+    const { settingsFrom } = require('../lib/data');
+    assert.deepEqual([...settingsFrom({ WRITE_PATNUMS: '8133, 9002' }).writePatNums], [8133, 9002]);
+    assert.deepEqual([...settingsFrom({}).writePatNums], [8133]);
+  } finally {
+    await close(only.app); await close(all.app); await close(real);
+  }
 });

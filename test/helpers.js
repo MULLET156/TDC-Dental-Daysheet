@@ -5,7 +5,7 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 const { tdcSignature } = require('../lib/tdc-verify');
 const { createApp } = require('../lib/app');
-const { createData } = require('../lib/data');
+const { createData, settingsFrom } = require('../lib/data');
 const { createClient } = require('../vendor/opendental-core/odclient');
 
 const SECRET = crypto.randomBytes(32).toString('hex');
@@ -113,6 +113,14 @@ function startFakeGateway({ opendental = 'demo', stage = 'design', fake = true }
       const send = (status, obj) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
       if (url.pathname === '/health') return send(200, { ok: true, version: '0.24.0', ...(server.opendental ? { opendental: server.opendental } : {}), stage: server.stage, fake: server.fake });
       if (req.headers.authorization !== `Bearer ${KEY}`) return send(401, { error: { message: 'bad key' } });
+      // Gateway action plan_xray (opendental-claude 0.37): D0272 is "already planned", others unknown.
+      if (req.method === 'POST' && url.pathname === '/v1/actions/plan_xray') {
+        const b = JSON.parse(body || '{}');
+        server.actions = [...(server.actions || []), b];
+        if (!['D0272', 'D0274', 'D0210'].includes(b.code)) return send(403, { error: { message: 'code not on the office x-ray list' } });
+        if (b.code === 'D0272') return send(409, { error: { message: 'already planned' } });
+        return send(200, { ok: true, ProcNum: 1, AptNum: b.AptNum, procCode: b.code });
+      }
       const m = url.pathname.match(/^\/v1\/reports\/([a-z0-9_]+)$/);
       if (!m) return send(403, { error: { message: 'not allowed' } });
       const params = (body && JSON.parse(body).params) || {};
@@ -129,11 +137,11 @@ function startFakeGateway({ opendental = 'demo', stage = 'design', fake = true }
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
 }
 
-async function startModule({ gateway, gatewayUrl, demoOnly = true, today = TODAY, wrapClient = null, tileMs } = {}) {
+async function startModule({ gateway, gatewayUrl, demoOnly = true, today = TODAY, wrapClient = null, tileMs, env = null } = {}) {
   const logs = [];
   const url = gatewayUrl || `http://127.0.0.1:${gateway.address().port}`;
   const client = wrapClient ? wrapClient(createClient({ gatewayUrl: url, gatewayKey: KEY, timeoutMs: 20000 })) : undefined;
-  const data = createData({ gatewayUrl: url, gatewayKey: KEY, demoOnly, client });
+  const data = createData({ gatewayUrl: url, gatewayKey: KEY, demoOnly, client, ...(env ? { settings: settingsFrom(env) } : {}) });
   const app = createApp({ secret: SECRET, data, log: (o) => logs.push(JSON.stringify(o)), today: () => today, ...(tileMs ? { tileMs } : {}) });
   await new Promise((r) => app.listen(0, '127.0.0.1', r));
   return { app, data, logs, port: app.address().port };
