@@ -252,6 +252,7 @@ document.addEventListener('submit', function (e) {
 // "At a glance" folds with the shared group heading (data-fold-phone, /shared/tdc-shared.js, #334).
 
 // To do (idea D): tick an item in place. The form still works without this (303 back to the page).
+// On failure it posts the form the normal way.
 document.addEventListener('submit', function (e) {
   var f = e.target;
   if (!f || !f.matches || !f.matches('form[data-tick]') || !window.fetch) return;
@@ -274,4 +275,4 @@ document.addEventListener('submit', function (e) {
       btn.disabled = false;
     })
     .catch(function () { f.submit(); });
-});
+}, true); // capture: handled before the shell's "Working…" (it skips forms already handled)
